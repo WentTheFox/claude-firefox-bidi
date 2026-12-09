@@ -15,18 +15,22 @@ export class BidiClient {
   sessionId = null;
   capabilities = null;
 
-  static async open(url) {
+  static async open(url, { timeoutMs = CONNECT_TIMEOUT_MS } = {}) {
     const client = new BidiClient();
-    await client.#connect(url);
+    await client.#connect(url, timeoutMs);
     return client;
   }
 
-  async #connect(url) {
+  get closed() {
+    return this.#closed;
+  }
+
+  async #connect(url, timeoutMs = CONNECT_TIMEOUT_MS) {
     const ws = new WebSocket(url);
     this.#ws = ws;
 
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new BidiError(`Timed out connecting to ${url}`)), CONNECT_TIMEOUT_MS);
+      const timer = setTimeout(() => reject(new BidiError(`Timed out connecting to ${url}`)), timeoutMs);
       ws.addEventListener("open", () => { clearTimeout(timer); resolve(); }, { once: true });
       ws.addEventListener("error", () => {
         clearTimeout(timer);

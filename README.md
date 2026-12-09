@@ -39,7 +39,8 @@ Verified on Firefox 161.0.1 / Node 24, headless, Windows:
 
 ```bash
 npm install
-node src/cli.js probe --headless     # sanity check: opens example.com, prints a report
+npm test                              # profile selection: locks, stale records, exhaustion
+node src/cli.js probe --headless      # sanity check: opens example.com, prints a report
 ```
 
 Register it with Claude Code:
@@ -48,7 +49,8 @@ Register it with Claude Code:
 claude mcp add --scope user firefox-bidi -- node "<repo>/src/cli.js" mcp
 ```
 
-Then ask Claude to open something. The server starts Firefox itself.
+Then ask Claude to open something. The server starts Firefox itself, on the first tool
+call — a session that never touches the browser never opens a window.
 
 Options and environment:
 
@@ -58,10 +60,17 @@ Options and environment:
 | `--profile <dir>` | use another profile directory |
 | `FIREFOX_BIN` | path to the `firefox` executable |
 | `CLAUDE_FIREFOX_HOME` | where the default profile lives |
+| `CLAUDE_FIREFOX_HEADLESS=1` | same as `--headless`, for MCP configs that cannot pass args |
 
 Default profile: `%LOCALAPPDATA%\claude-firefox-bidi\profile` (Windows),
 `~/Library/Application Support/claude-firefox-bidi/profile` (macOS),
 `~/.local/share/claude-firefox-bidi/profile` (Linux).
+
+Firefox allows one BiDi session per browser, so parallel Claude sessions cannot share
+one. The second session takes `profile-2`, the third `profile-3`, up to `profile-8`,
+each its own window. Each profile records the Firefox PID it belongs to, so a browser
+that a crashed session left behind is detected and reclaimed rather than blocking the
+profile forever.
 
 ## Tools
 
@@ -89,9 +98,10 @@ This is the honest list, not a footnote.
    extensions. That is the point — it is isolation instead of per-site consent — but
    anything requiring your real session will need you to log in inside it.
 2. **`navigator.webdriver` is true.** Cloudflare and similar may challenge or block.
-3. **One BiDi session at a time.** Firefox accepts a single client; a stale session
-   gives `Maximum number of active sessions` until the browser exits or `session.end`
-   runs. Likewise one running instance per profile directory.
+3. **One BiDi session at a time.** Firefox accepts a single client, so two sessions
+   cannot drive the same browser; each gets the next profile directory instead. A
+   second launch into a profile that is already locked is refused up front rather
+   than left to hang on Firefox's "already running" dialog.
 4. **No console or network capture yet.** The protocol supports network events and we
    have not wired them; reading a page's `console` needs a `script.addPreloadScript`
    shim. Both are straightforward follow-ups, not blockers.
@@ -107,12 +117,14 @@ This is the honest list, not a footnote.
 
 | File | Role |
 |---|---|
-| `src/cli.js` | entry point: `mcp` / `probe`, launch, shutdown |
-| `src/launch.js` | find Firefox, dedicated profile, port 0, parse the BiDi URL |
+| `src/cli.js` | entry point: `mcp` / `probe`, lazy start, shutdown |
+| `src/launch.js` | find Firefox, dedicated profile, port 0, parse the BiDi URL, lock probe |
+| `src/profiles.js` | profile allocation, endpoint records, stale-lock reclaim |
 | `src/bidi.js` | ~120-line BiDi JSON-RPC client over the global `WebSocket` |
 | `src/browser.js` | tabs, navigation, screenshot, trusted input, refs |
 | `src/page-functions.js` | page-side functions, stringified into the BiDi sandbox |
 | `src/server.js` | MCP tool schemas and dispatch |
+| `test/` | `node --test` coverage for profile selection |
 
 ## License
 
@@ -123,5 +135,6 @@ MIT. See [LICENSE](LICENSE).
 1. `read_network_requests` from `network.beforeRequestSent` / `network.responseCompleted`.
 2. Console capture via `script.addPreloadScript` in the sandbox.
 3. `wait` conditions (element visible, network idle) so clicks can be reliable by ref.
-4. Options page or env-driven profile switching, so several sessions can run in parallel.
+4. A multiplexing proxy, so parallel sessions could share one browser instead of taking
+   a profile each (Firefox permits only one BiDi session per browser).
 5. `file_upload` via `input.setFiles` (BiDi has it, and it is trusted).

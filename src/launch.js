@@ -71,6 +71,31 @@ function waitForBidiUrl(child) {
   });
 }
 
+// A running Firefox holds parent.lock open; a crashed one leaves the file behind
+// unlocked. On Windows an open attempt distinguishes the two without touching the
+// browser: a live lock comes back EBUSY. Elsewhere the lock is advisory and the
+// file can be opened either way, so existence has to be trusted.
+export function profileLocked(profile) {
+  const lock = path.join(profile, "parent.lock");
+  if (!fs.existsSync(lock)) return false;
+  if (process.platform !== "win32") return true;
+  try {
+    fs.closeSync(fs.openSync(lock, "r+"));
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+// Safe to call unconditionally: on Windows unlinking a held lock fails anyway, and
+// on other platforms the lock is reported as live and left alone.
+export function clearStaleLock(profile) {
+  if (profileLocked(profile)) return;
+  try {
+    fs.unlinkSync(path.join(profile, "parent.lock"));
+  } catch {}
+}
+
 export async function launchFirefox({ headless = false, port = 0, profileDir } = {}) {
   const binary = findFirefox();
   if (!binary) {
@@ -79,6 +104,17 @@ export async function launchFirefox({ headless = false, port = 0, profileDir } =
 
   const profile = profileDir ?? path.join(appDir(), "profile");
   fs.mkdirSync(profile, { recursive: true });
+
+  // Launching into a locked profile does not fail fast: Firefox opens an
+  // "already running" dialog and never reports a BiDi endpoint, so callers see a
+  // 30 s hang plus a window nobody asked for. Refuse up front instead.
+  if (profileLocked(profile)) {
+    throw new Error(
+      `Profile ${profile} is already in use by another Firefox. ` +
+        "Close that window, or set CLAUDE_FIREFOX_HOME / --profile to a different directory. " +
+        `If no Firefox is running, delete ${path.join(profile, "parent.lock")} and retry.`,
+    );
+  }
 
   const args = [
     "-no-remote",            // never attach to the user's running browser
@@ -90,7 +126,16 @@ export async function launchFirefox({ headless = false, port = 0, profileDir } =
   const child = spawn(binary, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: false });
   child.on("error", () => {});
 
-  const wsUrl = await waitForBidiUrl(child);
+  let wsUrl;
+  try {
+    wsUrl = await waitForBidiUrl(child);
+  } catch (err) {
+    // A failed launch would otherwise leave Firefox running forever — the
+    // "empty window" that appears and never closes.
+    child.kill();
+    throw err;
+  }
+
   return {
     child,
     profile,

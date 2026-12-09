@@ -99,7 +99,7 @@ export const TOOLS = [
   },
 ];
 
-export function createServer({ browser }) {
+export function createServer({ getBrowser }) {
   const server = new Server(
     { name: "claude-firefox-bidi", version: "0.1.0" },
     { capabilities: { tools: {} } },
@@ -110,6 +110,9 @@ export function createServer({ browser }) {
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     const args = params.arguments ?? {};
     try {
+      // Started on first use, not when the MCP server starts: a browser window
+      // appearing because a session merely began is a bug, not a feature.
+      const browser = await getBrowser();
       switch (params.name) {
         case "tabs_context":
           return { content: [json(await browser.listTabs())] };
@@ -167,8 +170,8 @@ export function createServer({ browser }) {
   return server;
 }
 
-export async function runMcp({ browser }) {
-  const server = createServer({ browser });
+export async function runMcp({ getBrowser }) {
+  const server = createServer({ getBrowser });
   await server.connect(new StdioServerTransport());
   return server;
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { BidiClient } from "./bidi.js";
 import { Browser } from "./browser.js";
-import { appDir, launchFirefox } from "./launch.js";
+import { appDir, clearStaleLock, launchFirefox } from "./launch.js";
+import { chooseProfile, clearEndpoint, writeEndpoint } from "./profiles.js";
 import { runMcp } from "./server.js";
 
 const USAGE = `Usage: claude-firefox-bidi <command> [options]
@@ -18,7 +19,11 @@ Options:
 Environment:
   FIREFOX_BIN             Path to the firefox executable
   CLAUDE_FIREFOX_HOME     Where the default profile lives (${appDir()})
+  CLAUDE_FIREFOX_HEADLESS Set to 1 to run Firefox without a window
 `;
+
+// Firefox accepts a single BiDi session per browser, so parallel sessions cannot
+// share one; profiles.js hands each session the next free profile.
 
 function parseArgv(argv) {
   const flag = (name) => {
@@ -27,10 +32,50 @@ function parseArgv(argv) {
   };
   return {
     command: argv.find((arg) => !arg.startsWith("-")) ?? "mcp",
-    headless: argv.includes("--headless"),
+    headless: argv.includes("--headless") || process.env.CLAUDE_FIREFOX_HEADLESS === "1",
     profile: flag("--profile"),
     help: argv.includes("--help") || argv.includes("-h"),
   };
+}
+
+let state = null;
+let starting = null;
+
+// Concurrent first calls must not each spawn a browser; the loser's window would
+// be orphaned the moment `state` is overwritten.
+async function startBrowser(args) {
+  const profile = chooseProfile({ profile: args.profile });
+  const launched = await launchFirefox({ headless: args.headless, profileDir: profile });
+  let bidi;
+  try {
+    bidi = await BidiClient.open(launched.wsUrl);
+  } catch (err) {
+    launched.child.kill();
+    clearEndpoint(profile);
+    throw new Error(`${err.message}\nProfile: ${launched.profile}`);
+  }
+
+  writeEndpoint(profile, {
+    wsUrl: launched.wsUrl,
+    firefoxPid: launched.child.pid,
+    serverPid: process.pid,
+    startedAt: new Date().toISOString(),
+  });
+  state = { bidi, child: launched.child, profile, wsUrl: launched.wsUrl, browser: new Browser(bidi) };
+  return state.browser;
+}
+
+function ensureBrowser(args) {
+  if (state?.bidi && !state.bidi.closed) return Promise.resolve(state.browser);
+  if (!starting) {
+    const previous = state;
+    state = null;
+    previous?.bidi?.end().catch(() => {});
+    starting = startBrowser(args).finally(() => {
+      starting = null;
+    });
+  }
+  return starting;
 }
 
 async function main() {
@@ -40,36 +85,35 @@ async function main() {
     return;
   }
 
-  const { child, wsUrl, profile } = await launchFirefox({
-    headless: args.headless,
-    profileDir: args.profile,
-  });
-
-  let bidi;
-  try {
-    bidi = await BidiClient.open(wsUrl);
-  } catch (err) {
-    child.kill();
-    throw new Error(
-      `${err.message}\nProfile: ${profile}\n` +
-        "If another Claude session is already driving Firefox with this profile, close it first " +
-        "or pass --profile <other dir>.",
-    );
-  }
-
-  const browser = new Browser(bidi);
   let stopping = false;
 
   const shutdown = async (code = 0) => {
     if (stopping) return;
     stopping = true;
-    try {
-      await bidi.send("browser.close", {}, { timeoutMs: 3000 });
-    } catch {}
-    await bidi.end().catch(() => {});
-    child.kill();
+    if (state) {
+      const { bidi, child, profile } = state;
+      try {
+        await bidi.send("browser.close", {}, { timeoutMs: 3000 });
+      } catch {}
+      if (child) {
+        const exited = await new Promise((resolve) => {
+          if (child.exitCode !== null) return resolve(true);
+          const timer = setTimeout(() => resolve(false), 4000);
+          child.once("exit", () => {
+            clearTimeout(timer);
+            resolve(true);
+          });
+        });
+        if (!exited) child.kill();
+      }
+      // The endpoint is removed last: while it exists another server treats this
+      // profile as taken, so nothing can claim it mid-teardown.
+      clearStaleLock(profile);
+      clearEndpoint(profile);
+      await bidi.end().catch(() => {});
+    }
     process.exitCode = code;
-    // Firefox is gone; nothing else will keep the loop alive.
+    // Nothing else should keep the loop alive.
     setTimeout(() => process.exit(code), 100).unref();
   };
 
@@ -77,11 +121,12 @@ async function main() {
   process.on("SIGTERM", () => shutdown(0));
 
   if (args.command === "probe") {
+    const browser = await ensureBrowser(args);
     await browser.createTab("https://example.com");
     const shot = await browser.screenshot();
-    console.log("endpoint :", wsUrl);
-    console.log("firefox  :", bidi.capabilities?.browserVersion);
-    console.log("profile  :", profile);
+    console.log("endpoint :", state.wsUrl);
+    console.log("firefox  :", state.bidi.capabilities?.browserVersion);
+    console.log("profile  :", state.profile);
     console.log("tab url  :", shot.url);
     console.log("png bytes:", Buffer.from(shot.data, "base64").length);
     console.log("--- read_page ---");
@@ -97,7 +142,9 @@ async function main() {
   }
 
   process.stdin.on("end", () => shutdown(0));
-  await runMcp({ browser });
+  // No browser is launched here. It starts on the first tool call, so a session
+  // that never uses the browser never opens a window.
+  await runMcp({ getBrowser: () => ensureBrowser(args) });
 }
 
 main().catch((err) => {
