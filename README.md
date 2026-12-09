@@ -86,9 +86,31 @@ profile forever.
 | `type` | real keystrokes into the focused element |
 | `press_key` | one key or chord: `Enter`, `Tab`, `ctrl+a`, `PageDown` |
 | `evaluate` | evaluate JS in the page and return JSON |
+| `extension_install` | install an unpacked directory or `.xpi`/`.zip` as a temporary add-on |
+| `extension_uninstall` | remove an installed extension by id |
 
 Typical loop: `read_page` → `click {ref}` → `type {text}` → `press_key {Enter}` →
 `screenshot`. Coordinates are CSS pixels in the viewport.
+
+## Temporary extensions
+
+`extension_install` uses WebDriver BiDi's `webExtension.install`, so an add-on can
+be loaded without visiting `about:debugging` or signing anything (an unpacked
+directory needs no signature). It is a temporary install: Firefox removes it when
+the browser closes.
+
+```jsonc
+// extension_install
+{ "path": "D:\\Git\\WentTheFox\\github-build-progress-bar\\dist\\firefox" }
+
+// result
+{ "installed": "actions-build-progress@wentthefox.dev", "type": "path", "path": "…\\dist\\firefox" }
+```
+
+Pass `"type": "archive"` to force an `.xpi`/`.zip` interpretation; by default a
+directory installs as an unpacked extension and an archive by its suffix. Then
+navigate somewhere and use `evaluate` or `screenshot` to check the extension's
+effect. `extension_uninstall` takes the returned id.
 
 ## What you give up
 

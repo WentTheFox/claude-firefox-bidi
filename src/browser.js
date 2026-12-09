@@ -1,6 +1,42 @@
+import fs from "node:fs";
+import path from "node:path";
 import { buildTree, elementCenter, focusElement, pageText } from "./page-functions.js";
 
 const SANDBOX = "claude-firefox";
+
+const EXTENSION_TYPES = {
+  path: "path",
+  dir: "path",
+  directory: "path",
+  archive: "archivePath",
+  archivePath: "archivePath",
+  xpi: "archivePath",
+  zip: "archivePath",
+};
+
+// Firefox takes either an unpacked directory or an archive (xpi/zip). Work it
+// out from the filesystem unless the caller forces the interpretation.
+export function extensionDataFor(source, type) {
+  const raw = String(source ?? "").trim();
+  if (!raw) {
+    throw new Error("extension_install needs a path to an unpacked extension directory or an .xpi/.zip archive.");
+  }
+
+  const resolved = path.resolve(raw);
+  if (!fs.existsSync(resolved)) throw new Error(`Extension path does not exist: ${resolved}`);
+
+  let kind = type ? EXTENSION_TYPES[String(type).toLowerCase()] : null;
+  if (type && !kind) {
+    throw new Error(`Unknown extension type "${type}". Use "path" for a directory or "archive" for an .xpi/.zip.`);
+  }
+  if (!kind) {
+    kind = fs.statSync(resolved).isDirectory() ? "path" : /\.(xpi|zip)$/i.test(resolved) ? "archivePath" : "path";
+  }
+
+  return kind === "archivePath"
+    ? { type: "archivePath", archivePath: resolved }
+    : { type: "path", path: resolved };
+}
 
 // WebDriver "special key" code points. BiDi key actions accept these directly.
 const KEYS = {
@@ -145,6 +181,25 @@ export class Browser {
       resultOwnership: "none",
     });
     return remoteToJs(result.result);
+  }
+
+  // Installs a temporary add-on (the same kind about:debugging loads): Firefox
+  // removes it when the browser closes. No signing is involved for a directory.
+  async installExtension(source, { type } = {}) {
+    const extensionData = extensionDataFor(source, type);
+    const result = await this.#client.send("webExtension.install", { extensionData });
+    return {
+      id: result?.extension ?? result?.id ?? null,
+      type: extensionData.type,
+      path: extensionData.path ?? extensionData.archivePath,
+    };
+  }
+
+  async uninstallExtension(id) {
+    const extension = String(id ?? "").trim();
+    if (!extension) throw new Error("extension_uninstall needs the id returned by extension_install.");
+    await this.#client.send("webExtension.uninstall", { extension });
+    return { id: extension };
   }
 
   async #pointer(x, y) {

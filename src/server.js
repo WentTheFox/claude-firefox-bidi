@@ -97,6 +97,34 @@ export const TOOLS = [
       required: ["expression"],
     },
   },
+  {
+    name: "extension_install",
+    description: "Install a temporary extension into the Firefox instance this server drives: an unpacked directory or an .xpi/.zip archive. Like about:debugging, it disappears when Firefox closes. Returns the extension id.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description: "Path to the unpacked extension directory or to an .xpi/.zip archive. Relative paths resolve against the server's working directory.",
+        },
+        type: {
+          type: "string",
+          enum: ["path", "archive"],
+          description: "Force the path interpretation. By default a directory is installed as an unpacked extension and an .xpi/.zip as an archive.",
+        },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "extension_uninstall",
+    description: "Uninstall an extension from the Firefox instance this server drives, by the id returned from extension_install.",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string", description: "Extension id returned by extension_install." } },
+      required: ["id"],
+    },
+  },
 ];
 
 export function createServer({ getBrowser }) {
@@ -158,6 +186,14 @@ export function createServer({ getBrowser }) {
         case "evaluate": {
           const value = await browser.evaluate(args.expression);
           return { content: [text(value === undefined ? "undefined" : JSON.stringify(value, null, 2))] };
+        }
+        case "extension_install": {
+          const result = await browser.installExtension(args.path, { type: args.type });
+          return { content: [json({ installed: result.id, type: result.type, path: result.path })] };
+        }
+        case "extension_uninstall": {
+          const result = await browser.uninstallExtension(args.id);
+          return { content: [text(`Uninstalled ${result.id}`)] };
         }
         default:
           throw new Error(`Unknown tool: ${params.name}`);
