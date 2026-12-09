@@ -3,7 +3,9 @@ import { BidiClient } from "./bidi.js";
 import { Browser } from "./browser.js";
 import { appDir, clearStaleLock, launchFirefox } from "./launch.js";
 import { chooseProfile, clearEndpoint, writeEndpoint } from "./profiles.js";
-import { runMcp } from "./server.js";
+
+// Used by CLAUDE_FIREFOX_DEBUG to report how long the MCP handshake took.
+const started = Date.now();
 
 const USAGE = `Usage: claude-firefox-bidi <command> [options]
 
@@ -20,6 +22,7 @@ Environment:
   FIREFOX_BIN             Path to the firefox executable
   CLAUDE_FIREFOX_HOME     Where the default profile lives (${appDir()})
   CLAUDE_FIREFOX_HEADLESS Set to 1 to run Firefox without a window
+  CLAUDE_FIREFOX_DEBUG    Set to 1 for startup diagnostics on stderr
 `;
 
 // Firefox accepts a single BiDi session per browser, so parallel sessions cannot
@@ -40,16 +43,33 @@ function parseArgv(argv) {
 
 let state = null;
 let starting = null;
+// Firefox is recorded here as soon as it is spawned, so a disconnect during the
+// first tool call can kill it before it ever becomes `state`.
+let pending = null;
 
 // Concurrent first calls must not each spawn a browser; the loser's window would
 // be orphaned the moment `state` is overwritten.
 async function startBrowser(args) {
   const profile = chooseProfile({ profile: args.profile });
-  const launched = await launchFirefox({ headless: args.headless, profileDir: profile });
+  let launched;
+  try {
+    launched = await launchFirefox({
+      headless: args.headless,
+      profileDir: profile,
+      onSpawn: (child) => {
+        pending = { child, profile };
+      },
+    });
+  } catch (err) {
+    // launchFirefox already kills a browser that failed to start.
+    pending = null;
+    throw err;
+  }
   let bidi;
   try {
     bidi = await BidiClient.open(launched.wsUrl);
   } catch (err) {
+    pending = null;
     launched.child.kill();
     clearEndpoint(profile);
     throw new Error(`${err.message}\nProfile: ${launched.profile}`);
@@ -62,6 +82,7 @@ async function startBrowser(args) {
     startedAt: new Date().toISOString(),
   });
   state = { bidi, child: launched.child, profile, wsUrl: launched.wsUrl, browser: new Browser(bidi) };
+  pending = null;
   return state.browser;
 }
 
@@ -90,6 +111,17 @@ async function main() {
   const shutdown = async (code = 0) => {
     if (stopping) return;
     stopping = true;
+    if (pending) {
+      // The client went away while Firefox was still starting; kill the window
+      // rather than leave it orphaned.
+      const { child, profile } = pending;
+      pending = null;
+      try {
+        child.kill();
+      } catch {}
+      clearStaleLock(profile);
+      clearEndpoint(profile);
+    }
     if (state) {
       const { bidi, child, profile } = state;
       try {
@@ -144,7 +176,22 @@ async function main() {
   process.stdin.on("end", () => shutdown(0));
   // No browser is launched here. It starts on the first tool call, so a session
   // that never uses the browser never opens a window.
+  let runMcp;
+  try {
+    ({ runMcp } = await import("./server.js"));
+  } catch (err) {
+    // Without this the client only sees a timeout when node_modules is missing.
+    const hint = err?.code === "ERR_MODULE_NOT_FOUND" ? ' Run "npm install" in the server directory.' : "";
+    console.error(`claude-firefox-bidi: cannot load the MCP server (${err.message}).${hint}`);
+    await shutdown(1);
+    return;
+  }
   await runMcp({ getBrowser: () => ensureBrowser(args) });
+  if (process.env.CLAUDE_FIREFOX_DEBUG === "1") {
+    console.error(
+      `claude-firefox-bidi: MCP ready in ${Date.now() - started}ms (pid ${process.pid}, node ${process.version})`,
+    );
+  }
 }
 
 main().catch((err) => {

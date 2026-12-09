@@ -96,7 +96,7 @@ export function clearStaleLock(profile) {
   } catch {}
 }
 
-export async function launchFirefox({ headless = false, port = 0, profileDir } = {}) {
+export async function launchFirefox({ headless = false, port = 0, profileDir, onSpawn } = {}) {
   const binary = findFirefox();
   if (!binary) {
     throw new Error("Firefox not found. Set FIREFOX_BIN to the firefox executable, or install Firefox.");
@@ -125,6 +125,8 @@ export async function launchFirefox({ headless = false, port = 0, profileDir } =
 
   const child = spawn(binary, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: false });
   child.on("error", () => {});
+  // Lets the caller own the process before the BiDi endpoint is known.
+  if (onSpawn) onSpawn(child);
 
   let wsUrl;
   try {

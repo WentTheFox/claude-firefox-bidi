@@ -61,6 +61,7 @@ Options and environment:
 | `FIREFOX_BIN` | path to the `firefox` executable |
 | `CLAUDE_FIREFOX_HOME` | where the default profile lives |
 | `CLAUDE_FIREFOX_HEADLESS=1` | same as `--headless`, for MCP configs that cannot pass args |
+| `CLAUDE_FIREFOX_DEBUG=1` | print startup timing and readiness on stderr |
 
 Default profile: `%LOCALAPPDATA%\claude-firefox-bidi\profile` (Windows),
 `~/Library/Application Support/claude-firefox-bidi/profile` (macOS),
@@ -146,7 +147,7 @@ This is the honest list, not a footnote.
 | `src/browser.js` | tabs, navigation, screenshot, trusted input, refs |
 | `src/page-functions.js` | page-side functions, stringified into the BiDi sandbox |
 | `src/server.js` | MCP tool schemas and dispatch |
-| `test/` | `node --test` coverage for profile selection |
+| `test/` | `node --test` coverage for profile selection and the MCP handshake |
 
 ## License
 
