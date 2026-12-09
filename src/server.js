@@ -1,0 +1,174 @@
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+
+const text = (value) => ({ type: "text", text: String(value) });
+const json = (value) => text(JSON.stringify(value, null, 2));
+
+export const TOOLS = [
+  {
+    name: "tabs_context",
+    description: "List the tabs in the Firefox instance this server drives. Returns each tab id and URL, and marks the tab that other tools operate on by default.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "tabs_create",
+    description: "Open a new tab, optionally at a URL, and make it the active tab for later calls.",
+    inputSchema: {
+      type: "object",
+      properties: { url: { type: "string", description: "URL to open. Bare hostnames get https://." } },
+    },
+  },
+  {
+    name: "tabs_close",
+    description: "Close a tab by id (see tabs_context).",
+    inputSchema: {
+      type: "object",
+      properties: { tabId: { type: "string", description: "Tab id from tabs_context." } },
+      required: ["tabId"],
+    },
+  },
+  {
+    name: "navigate",
+    description: "Load a URL in the active tab and wait for the load to finish. Returns the final URL.",
+    inputSchema: {
+      type: "object",
+      properties: { url: { type: "string", description: "URL to load. Bare hostnames get https://." } },
+      required: ["url"],
+    },
+  },
+  {
+    name: "screenshot",
+    description: "Capture the active tab as a PNG. Take one before clicking by coordinate; coordinates are CSS pixels within the viewport.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "read_page",
+    description: 'Return a text outline of the page: roles, accessible names and a ref (e.g. "ref_12") for each interactive element. Pass a ref to click instead of guessing coordinates. Password and card fields have their values hidden.',
+    inputSchema: {
+      type: "object",
+      properties: {
+        maxDepth: { type: "number", description: "Maximum tree depth (default 12).", minimum: 1 },
+        interactiveOnly: { type: "boolean", description: "Only list visible interactive controls." },
+      },
+    },
+  },
+  {
+    name: "get_page_text",
+    description: "Return the page's readable text, preferring main/article content. Cheaper than a screenshot for long pages.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "click",
+    description: "Click with a real mouse event (trusted by the page). Give either a ref from read_page, or x and y in CSS pixels. Reports whether the click navigated and where to.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ref: { type: "string", description: 'Element ref from read_page, e.g. "ref_7".' },
+        x: { type: "number" },
+        y: { type: "number" },
+      },
+    },
+  },
+  {
+    name: "type",
+    description: "Type text with real keystrokes into whatever is focused. Click a field first. Use \\n for Enter.",
+    inputSchema: {
+      type: "object",
+      properties: { text: { type: "string", description: "Text to type." } },
+      required: ["text"],
+    },
+  },
+  {
+    name: "press_key",
+    description: 'Press one key or chord, e.g. "Enter", "Tab", "Escape", "ctrl+a", "shift+Tab", "PageDown".',
+    inputSchema: {
+      type: "object",
+      properties: { key: { type: "string", description: "Key or chord to press." } },
+      required: ["key"],
+    },
+  },
+  {
+    name: "evaluate",
+    description: "Evaluate a JavaScript expression in the page and return its value as JSON. Runs in the page's own context, so it sees the page's globals.",
+    inputSchema: {
+      type: "object",
+      properties: { expression: { type: "string", description: "JavaScript expression to evaluate." } },
+      required: ["expression"],
+    },
+  },
+];
+
+export function createServer({ browser }) {
+  const server = new Server(
+    { name: "claude-firefox-bidi", version: "0.1.0" },
+    { capabilities: { tools: {} } },
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    const args = params.arguments ?? {};
+    try {
+      switch (params.name) {
+        case "tabs_context":
+          return { content: [json(await browser.listTabs())] };
+        case "tabs_create": {
+          const id = await browser.createTab(args.url);
+          return { content: [text(`Opened tab ${id}${args.url ? ` at ${args.url}` : ""}`)] };
+        }
+        case "tabs_close":
+          await browser.closeTab(args.tabId);
+          return { content: [text(`Closed tab ${args.tabId}`)] };
+        case "navigate":
+          return { content: [text(`At ${await browser.navigate(args.url)}`)] };
+        case "screenshot": {
+          const shot = await browser.screenshot();
+          return {
+            content: [
+              text(`Screenshot of ${shot.url} (PNG)`),
+              { type: "image", data: shot.data, mimeType: "image/png" },
+            ],
+          };
+        }
+        case "read_page":
+          return { content: [text(await browser.readPage({
+            maxDepth: args.maxDepth,
+            interactiveOnly: args.interactiveOnly,
+          }))] };
+        case "get_page_text": {
+          const page = await browser.getPageText();
+          return { content: [text(`Title: ${page.title}\nURL: ${page.url}\n---\n${page.text}`)] };
+        }
+        case "click": {
+          const result = await browser.click({ ref: args.ref, x: args.x, y: args.y });
+          const where = result.navigated ? `Navigated to ${result.url}` : `Still on ${result.url}`;
+          return { content: [text(`Clicked. ${where}`)] };
+        }
+        case "type": {
+          const result = await browser.typeText(args.text);
+          return { content: [text(`Typed ${result.typed} key(s)`)] };
+        }
+        case "press_key":
+          await browser.pressKey(args.key);
+          return { content: [text(`Pressed ${args.key}`)] };
+        case "evaluate": {
+          const value = await browser.evaluate(args.expression);
+          return { content: [text(value === undefined ? "undefined" : JSON.stringify(value, null, 2))] };
+        }
+        default:
+          throw new Error(`Unknown tool: ${params.name}`);
+      }
+    } catch (err) {
+      return { content: [text(err?.message ?? String(err))], isError: true };
+    }
+  });
+
+  return server;
+}
+
+export async function runMcp({ browser }) {
+  const server = createServer({ browser });
+  await server.connect(new StdioServerTransport());
+  return server;
+}

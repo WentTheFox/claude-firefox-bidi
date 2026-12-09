@@ -1,0 +1,28 @@
+{
+  "name": "claude-firefox-bidi",
+  "version": "0.1.0",
+  "description": "Drive Firefox from Claude Code over WebDriver BiDi. No extension, no native host.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/WentTheFox/claude-firefox-bidi.git"
+  },
+  "homepage": "https://github.com/WentTheFox/claude-firefox-bidi#readme",
+  "bugs": {
+    "url": "https://github.com/WentTheFox/claude-firefox-bidi/issues"
+  },
+  "bin": {
+    "claude-firefox-bidi": "src/cli.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/cli.js mcp",
+    "probe": "node src/cli.js probe"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.1"
+  }
+}
