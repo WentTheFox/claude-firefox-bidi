@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { appDir, clearStaleLock, profileLocked } from "./launch.js";
+import { appDir, clearStaleLock, processAlive, profileLocked } from "./launch.js";
+
+export { processAlive };
 
 // Firefox permits a single BiDi session per browser, so parallel sessions cannot
 // share one. Each takes the next free profile instead of fighting over a locked
@@ -33,16 +35,6 @@ export function clearEndpoint(profile) {
   } catch {}
 }
 
-export function processAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    // EPERM means the process exists but belongs to someone else.
-    return err?.code === "EPERM";
-  }
-}
-
 // Busy means the browser is alive: either the PID recorded at launch answers, or a
 // lock survived the stale-lock cleanup. A bare lock is not enough on Windows,
 // because Firefox leaves parent.lock behind when it is killed.
@@ -51,8 +43,8 @@ export function profileBusy(profile, isAlive = processAlive) {
   const recorded = Number(saved?.firefoxPid);
   if (Number.isInteger(recorded) && isAlive(recorded)) return true;
   clearEndpoint(profile);
-  clearStaleLock(profile);
-  return profileLocked(profile);
+  clearStaleLock(profile, isAlive);
+  return profileLocked(profile, isAlive);
 }
 
 export function chooseProfile({ profile, max = MAX_PROFILES, isAlive } = {}) {

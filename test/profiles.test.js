@@ -97,3 +97,18 @@ test("clearEndpoint is idempotent", () => {
   clearEndpoint(dir);
   assert.equal(fs.existsSync(endpointFile(dir)), false);
 });
+
+const linuxOnly = process.platform === "linux" ? false : "Firefox's lock symlink is Linux-only";
+
+test("a lock symlink owned by a live pid keeps the profile busy", { skip: linuxOnly }, () => {
+  const dir = profileDir(tempRoot());
+  fs.symlinkSync("127.0.0.1:+4242", path.join(dir, "lock"));
+  assert.equal(profileBusy(dir, (pid) => pid === 4242), true);
+});
+
+test("a lock symlink owned by a dead pid is cleared as stale", { skip: linuxOnly }, () => {
+  const dir = profileDir(tempRoot());
+  fs.symlinkSync("127.0.0.1:+4242", path.join(dir, "lock"));
+  assert.equal(profileBusy(dir, () => false), false);
+  assert.equal(fs.existsSync(path.join(dir, "lock")) || fs.lstatSync(path.join(dir, "lock"), { throwIfNoEntry: false }) !== undefined, false);
+});

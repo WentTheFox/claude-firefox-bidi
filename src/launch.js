@@ -108,11 +108,39 @@ function waitForBidiUrl(child) {
   });
 }
 
-// A running Firefox holds parent.lock open; a crashed one leaves the file behind
-// unlocked. On Windows an open attempt distinguishes the two without touching the
-// browser: a live lock comes back EBUSY. Elsewhere the lock is advisory and the
-// file can be opened either way, so existence has to be trusted.
-export function profileLocked(profile) {
+export function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM means the process exists but belongs to someone else.
+    return err?.code === "EPERM";
+  }
+}
+
+// On Linux Firefox locks a profile with a `lock` symlink whose target is
+// "<ip>:+<pid>" (and a `.parentlock` file that is always left behind). macOS and
+// Windows use parent.lock instead. Returns the live owner's pid, or null.
+function linuxLockOwner(profile, isAlive) {
+  let target;
+  try {
+    target = fs.readlinkSync(path.join(profile, "lock"));
+  } catch {
+    return { present: false, pid: null };
+  }
+  const pid = Number(/:\+?(\d+)$/.exec(target)?.[1]);
+  return { present: true, pid: Number.isInteger(pid) && isAlive(pid) ? pid : null };
+}
+
+// A running Firefox holds its lock; a crashed one leaves it behind. On Linux the
+// symlink names the owning pid, so a dead owner means a stale lock. On Windows an
+// open attempt on parent.lock distinguishes the two: a live lock comes back
+// EBUSY. On macOS the lock is advisory, so existence has to be trusted.
+export function profileLocked(profile, isAlive = processAlive) {
+  if (process.platform === "linux") {
+    const owner = linuxLockOwner(profile, isAlive);
+    if (owner.pid !== null) return true;
+  }
   const lock = path.join(profile, "parent.lock");
   if (!fs.existsSync(lock)) return false;
   if (process.platform !== "win32") return true;
@@ -124,13 +152,14 @@ export function profileLocked(profile) {
   }
 }
 
-// Safe to call unconditionally: on Windows unlinking a held lock fails anyway, and
-// on other platforms the lock is reported as live and left alone.
-export function clearStaleLock(profile) {
-  if (profileLocked(profile)) return;
-  try {
-    fs.unlinkSync(path.join(profile, "parent.lock"));
-  } catch {}
+// Safe to call unconditionally: a live lock is reported as such and left alone.
+export function clearStaleLock(profile, isAlive = processAlive) {
+  if (profileLocked(profile, isAlive)) return;
+  for (const name of ["parent.lock", "lock"]) {
+    try {
+      fs.unlinkSync(path.join(profile, name));
+    } catch {}
+  }
 }
 
 export async function launchFirefox({ headless = false, port = 0, profileDir, onSpawn } = {}) {
