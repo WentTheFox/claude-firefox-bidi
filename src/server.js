@@ -5,7 +5,14 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 const text = (value) => ({ type: "text", text: String(value) });
 const json = (value) => text(JSON.stringify(value, null, 2));
 
+const CLOSE_HINT = "When you have finished using the browser, call browser_close so the Firefox window does not stay open.";
+
 export const TOOLS = [
+  {
+    name: "browser_close",
+    description: "Close the Firefox window and release its profile. Call this when you are done with browser work; the next browser tool call starts a fresh browser.",
+    inputSchema: { type: "object", properties: {} },
+  },
   {
     name: "tabs_context",
     description: "List the tabs in the Firefox instance this server drives. Returns each tab id and URL, and marks the tab that other tools operate on by default.",
@@ -127,17 +134,27 @@ export const TOOLS = [
   },
 ];
 
-export function createServer({ getBrowser }) {
+export function createServer({ getBrowser, closeBrowser }) {
   const server = new Server(
     { name: "claude-firefox-bidi", version: "0.1.0" },
-    { capabilities: { tools: {} } },
+    { capabilities: { tools: {} }, instructions: CLOSE_HINT + " Tool calls start a new browser automatically if needed." },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
 
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    const result = await handleCall(params);
+    if (!result.isError && params.name !== "browser_close") result.content.push(text(`(${CLOSE_HINT})`));
+    return result;
+  });
+
+  const handleCall = async (params) => {
     const args = params.arguments ?? {};
     try {
+      if (params.name === "browser_close") {
+        const closed = await closeBrowser();
+        return { content: [text(closed ? "Browser closed." : "No browser was running.")] };
+      }
       // Started on first use, not when the MCP server starts: a browser window
       // appearing because a session merely began is a bug, not a feature.
       const browser = await getBrowser();
@@ -201,13 +218,13 @@ export function createServer({ getBrowser }) {
     } catch (err) {
       return { content: [text(err?.message ?? String(err))], isError: true };
     }
-  });
+  };
 
   return server;
 }
 
-export async function runMcp({ getBrowser }) {
-  const server = createServer({ getBrowser });
+export async function runMcp({ getBrowser, closeBrowser }) {
+  const server = createServer({ getBrowser, closeBrowser });
   await server.connect(new StdioServerTransport());
   return server;
 }

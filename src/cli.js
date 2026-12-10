@@ -99,6 +99,35 @@ function ensureBrowser(args) {
   return starting;
 }
 
+// Closes Firefox and releases the profile, but leaves the MCP server running so a
+// later tool call can launch a fresh browser.
+async function closeBrowser() {
+  if (starting) await starting.catch(() => {});
+  if (!state) return false;
+  const { bidi, child, profile } = state;
+  state = null;
+  try {
+    await bidi.send("browser.close", {}, { timeoutMs: 3000 });
+  } catch {}
+  if (child) {
+    const exited = await new Promise((resolve) => {
+      if (child.exitCode !== null) return resolve(true);
+      const timer = setTimeout(() => resolve(false), 4000);
+      child.once("exit", () => {
+        clearTimeout(timer);
+        resolve(true);
+      });
+    });
+    if (!exited) child.kill();
+  }
+  // The endpoint is removed last: while it exists another server treats this
+  // profile as taken, so nothing can claim it mid-teardown.
+  clearStaleLock(profile);
+  clearEndpoint(profile);
+  await bidi.end().catch(() => {});
+  return true;
+}
+
 async function main() {
   const args = parseArgv(process.argv.slice(2));
   if (args.help) {
@@ -122,28 +151,7 @@ async function main() {
       clearStaleLock(profile);
       clearEndpoint(profile);
     }
-    if (state) {
-      const { bidi, child, profile } = state;
-      try {
-        await bidi.send("browser.close", {}, { timeoutMs: 3000 });
-      } catch {}
-      if (child) {
-        const exited = await new Promise((resolve) => {
-          if (child.exitCode !== null) return resolve(true);
-          const timer = setTimeout(() => resolve(false), 4000);
-          child.once("exit", () => {
-            clearTimeout(timer);
-            resolve(true);
-          });
-        });
-        if (!exited) child.kill();
-      }
-      // The endpoint is removed last: while it exists another server treats this
-      // profile as taken, so nothing can claim it mid-teardown.
-      clearStaleLock(profile);
-      clearEndpoint(profile);
-      await bidi.end().catch(() => {});
-    }
+    await closeBrowser();
     process.exitCode = code;
     // Nothing else should keep the loop alive.
     setTimeout(() => process.exit(code), 100).unref();
@@ -186,7 +194,7 @@ async function main() {
     await shutdown(1);
     return;
   }
-  await runMcp({ getBrowser: () => ensureBrowser(args) });
+  await runMcp({ getBrowser: () => ensureBrowser(args), closeBrowser });
   if (process.env.CLAUDE_FIREFOX_DEBUG === "1") {
     console.error(
       `claude-firefox-bidi: MCP ready in ${Date.now() - started}ms (pid ${process.pid}, node ${process.version})`,

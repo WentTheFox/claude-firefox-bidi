@@ -78,6 +78,7 @@ profile forever.
 | Tool | What it does |
 |---|---|
 | `tabs_context` | list tabs (id, URL, which one is active) |
+| `browser_close` | close Firefox when done; the next tool call relaunches it |
 | `tabs_create` / `tabs_close` | open a tab (optionally at a URL) / close one |
 | `navigate` | load a URL and wait for the load event |
 | `screenshot` | PNG of the active tab |

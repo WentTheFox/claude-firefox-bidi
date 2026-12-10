@@ -75,7 +75,8 @@ test("the MCP handshake answers without launching Firefox", async (t) => {
 
   const list = await request(2, "tools/list", {});
   const names = list.result.tools.map((tool) => tool.name);
-  assert.equal(names.length, 13);
+  assert.equal(names.length, 14);
+  assert.ok(names.includes("browser_close"));
   assert.ok(names.includes("tabs_context"));
 
   // Starting the browser is the first tool call's job, not the handshake's.
