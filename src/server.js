@@ -45,9 +45,24 @@ export const TOOLS = [
     },
   },
   {
+    name: "resize_viewport",
+    description: "Set the active tab's viewport size in CSS pixels (like devtools responsive mode), e.g. 390x844 to check a mobile layout. Optionally set devicePixelRatio. Call with no width/height to restore the normal size. Applies per tab and lasts until reset or the tab closes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        width: { type: "number", description: "Viewport width in CSS pixels." },
+        height: { type: "number", description: "Viewport height in CSS pixels." },
+        devicePixelRatio: { type: "number", description: "Device pixel ratio override, e.g. 2 or 3." },
+      },
+    },
+  },
+  {
     name: "screenshot",
-    description: "Capture the active tab as a PNG. Take one before clicking by coordinate; coordinates are CSS pixels within the viewport.",
-    inputSchema: { type: "object", properties: {} },
+    description: "Capture the active tab as a PNG. By default only the visible viewport; set fullPage to capture the whole scrollable page. Take a viewport shot before clicking by coordinate; coordinates are CSS pixels within the viewport.",
+    inputSchema: {
+      type: "object",
+      properties: { fullPage: { type: "boolean", description: "Capture the entire scrollable page instead of just the viewport." } },
+    },
   },
   {
     name: "read_page",
@@ -170,11 +185,15 @@ export function createServer({ getBrowser, closeBrowser }) {
           return { content: [text(`Closed tab ${args.tabId}`)] };
         case "navigate":
           return { content: [text(`At ${await browser.navigate(args.url)}`)] };
+        case "resize_viewport": {
+          const size = await browser.setViewport(args);
+          return { content: [text(size ? `Viewport set to ${size.width}x${size.height}` : "Viewport override removed")] };
+        }
         case "screenshot": {
-          const shot = await browser.screenshot();
+          const shot = await browser.screenshot({ fullPage: args.fullPage === true });
           return {
             content: [
-              text(`Screenshot of ${shot.url} (PNG)`),
+              text(`${args.fullPage === true ? "Full-page screenshot" : "Screenshot"} of ${shot.url} (PNG)`),
               { type: "image", data: shot.data, mimeType: "image/png" },
             ],
           };

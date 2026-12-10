@@ -3,6 +3,43 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+// Prefs that make a fresh window open quickly on an empty page instead of loading
+// the home/new-tab pages and the first-run welcome flow. Kept in a marked block of
+// user.js so anything else the user put there survives.
+const PREFS_BEGIN = "// >>> claude-firefox-bidi (managed, rewritten on every launch)";
+const PREFS_END = "// <<< claude-firefox-bidi";
+export const STARTUP_PREFS = {
+  "browser.startup.page": 0,
+  "browser.startup.homepage": "about:blank",
+  "browser.startup.homepage_override.mstone": "ignore",
+  "startup.homepage_welcome_url": "",
+  "startup.homepage_welcome_url.additional": "",
+  "browser.newtabpage.enabled": false,
+  "browser.aboutwelcome.enabled": false,
+  "browser.shell.checkDefaultBrowser": false,
+  "browser.tabs.warnOnClose": false,
+};
+
+export function writeStartupPrefs(profile) {
+  const file = path.join(profile, "user.js");
+  let existing = "";
+  try {
+    existing = fs.readFileSync(file, "utf8");
+  } catch {}
+  const start = existing.indexOf(PREFS_BEGIN);
+  const end = existing.indexOf(PREFS_END);
+  if (start !== -1 && end > start) {
+    existing = existing.slice(0, start) + existing.slice(end + PREFS_END.length).replace(/^\r?\n/, "");
+  }
+  const block = [
+    PREFS_BEGIN,
+    ...Object.entries(STARTUP_PREFS).map(([k, v]) => `user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});`),
+    PREFS_END,
+    "",
+  ].join("\n");
+  fs.writeFileSync(file, (existing && !existing.endsWith("\n") ? existing + "\n" : existing) + block);
+}
+
 const CANDIDATES = {
   win32: [
     "C:\\Program Files\\Mozilla Firefox\\firefox.exe",
@@ -115,6 +152,8 @@ export async function launchFirefox({ headless = false, port = 0, profileDir, on
         `If no Firefox is running, delete ${path.join(profile, "parent.lock")} and retry.`,
     );
   }
+
+  writeStartupPrefs(profile);
 
   const args = [
     "-no-remote",            // never attach to the user's running browser

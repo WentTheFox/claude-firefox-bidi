@@ -81,7 +81,8 @@ profile forever.
 | `browser_close` | close Firefox when done; the next tool call relaunches it |
 | `tabs_create` / `tabs_close` | open a tab (optionally at a URL) / close one |
 | `navigate` | load a URL and wait for the load event |
-| `screenshot` | PNG of the active tab |
+| `resize_viewport` | set the tab's viewport (and optional DPR) like devtools responsive mode; no args resets |
+| `screenshot` | PNG of the active tab; `fullPage: true` captures the whole scrollable page |
 | `read_page` | text outline of roles, names and `ref_N` handles |
 | `get_page_text` | readable body text, preferring `main`/`article` |
 | `click` | real mouse click by `ref` or by `x`/`y`; reports navigation |

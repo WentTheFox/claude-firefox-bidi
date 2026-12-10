@@ -140,10 +140,31 @@ export class Browser {
     return result.url ?? withScheme(url);
   }
 
-  async screenshot() {
+  // Overrides the viewport of the active tab through BiDi (the same mechanism as
+  // devtools responsive mode). With no width/height the override is removed.
+  async setViewport({ width, height, devicePixelRatio } = {}) {
+    const context = await this.ensureTab();
+    const reset = width === undefined && height === undefined;
+    if (!reset) {
+      for (const [name, value] of [["width", width], ["height", height]]) {
+        if (!Number.isInteger(value) || value < 1 || value > 10000) {
+          throw new Error(`${name} must be an integer between 1 and 10000 (give both width and height, or neither to reset)`);
+        }
+      }
+    }
+    const params = { context, viewport: reset ? null : { width, height } };
+    if (reset) params.devicePixelRatio = null;
+    else if (devicePixelRatio !== undefined) params.devicePixelRatio = devicePixelRatio;
+    await this.#client.send("browsingContext.setViewport", params);
+    return reset ? null : { width, height };
+  }
+
+  async screenshot({ fullPage = false } = {}) {
     const context = await this.ensureTab();
     const { data } = await this.#client.send("browsingContext.captureScreenshot", {
       context,
+      // "viewport" is the visible area; "document" is the whole scrollable page.
+      origin: fullPage ? "document" : "viewport",
       format: { type: "image/png" },
     });
     const { contexts } = await this.#client.send("browsingContext.getTree", { maxDepth: 0 });

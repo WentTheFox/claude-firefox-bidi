@@ -75,7 +75,7 @@ test("the MCP handshake answers without launching Firefox", async (t) => {
 
   const list = await request(2, "tools/list", {});
   const names = list.result.tools.map((tool) => tool.name);
-  assert.equal(names.length, 14);
+  assert.equal(names.length, 15);
   assert.ok(names.includes("browser_close"));
   assert.ok(names.includes("tabs_context"));
 
