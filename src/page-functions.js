@@ -166,6 +166,18 @@ export function elementCenter(index) {
   });
 }
 
+/** Return the element behind a ref, so BiDi can address it as a node reference. */
+export function refElement(index) {
+  const refs = globalThis.__claudeRefs || [];
+  const el = refs[index - 1];
+  return el && el.isConnected ? el : null;
+}
+
+/** Return the first element matching a CSS selector, e.g. a hidden file input. */
+export function queryElement(selector) {
+  return document.querySelector(selector);
+}
+
 /** Focus a ref (and select its contents) before sending trusted keystrokes. */
 export function focusElement(index) {
   const refs = globalThis.__claudeRefs || [];

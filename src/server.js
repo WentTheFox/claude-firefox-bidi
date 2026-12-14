@@ -111,6 +111,41 @@ export const TOOLS = [
     },
   },
   {
+    name: "file_upload",
+    description: "Set the files of an <input type=\"file\"> without opening the native file picker. Give a ref from read_page, or a CSS selector when the input is hidden behind a styled button. Files are local paths on the machine running Firefox; the page receives normal input and change events. Pass an empty files array to clear the selection.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ref: { type: "string", description: 'File input ref from read_page, e.g. "ref_7".' },
+        selector: { type: "string", description: 'CSS selector for the file input, e.g. "input[type=file]". Use instead of ref for hidden inputs.' },
+        files: {
+          type: "array",
+          items: { type: "string" },
+          description: "Local file paths to attach, or [] to clear the selection. Relative paths resolve against the server's working directory.",
+        },
+      },
+      required: ["files"],
+    },
+  },
+  {
+    name: "set_download_behavior",
+    description: "Control where downloads are saved and whether Firefox's native save dialog appears. By default downloads are allowed into the profile's downloads folder with no dialog. Call with no arguments to inspect the current setting. mode \"allowed\" saves to folder without a dialog, \"denied\" blocks downloads, and \"default\" restores Firefox's own behavior (which may prompt).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mode: {
+          type: "string",
+          enum: ["allowed", "denied", "default"],
+          description: 'Download handling: "allowed", "denied" or "default".',
+        },
+        folder: {
+          type: "string",
+          description: 'Destination directory for mode "allowed". Defaults to the profile downloads folder. Relative paths resolve against the server\'s working directory.',
+        },
+      },
+    },
+  },
+  {
     name: "evaluate",
     description: "Evaluate a JavaScript expression in the page and return its value as JSON. Runs in the page's own context, so it sees the page's globals.",
     inputSchema: {
@@ -219,6 +254,19 @@ export function createServer({ getBrowser, closeBrowser }) {
         case "press_key":
           await browser.pressKey(args.key);
           return { content: [text(`Pressed ${args.key}`)] };
+        case "file_upload": {
+          const result = await browser.setFiles({ ref: args.ref, selector: args.selector, files: args.files });
+          return { content: [json({ ref: args.ref ?? null, selector: args.selector ?? null, ...result })] };
+        }
+        case "set_download_behavior": {
+          const hasOptions = args.mode !== undefined || args.folder !== undefined;
+          if (!hasOptions) return { content: [json(browser.downloadStatus())] };
+          const status = await browser.setDownloadBehavior({
+            mode: args.mode ?? "allowed",
+            folder: args.folder,
+          });
+          return { content: [json(status)] };
+        }
         case "evaluate": {
           const value = await browser.evaluate(args.expression);
           return { content: [text(value === undefined ? "undefined" : JSON.stringify(value, null, 2))] };

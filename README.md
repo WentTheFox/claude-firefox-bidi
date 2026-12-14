@@ -89,11 +89,37 @@ profile forever.
 | `type` | real keystrokes into the focused element |
 | `press_key` | one key or chord: `Enter`, `Tab`, `ctrl+a`, `PageDown` |
 | `evaluate` | evaluate JS in the page and return JSON |
+| `file_upload` | set files on an `<input type="file">` by `ref` or `selector`, without the native picker |
+| `set_download_behavior` | inspect or change download handling (allowed folder, denied, default) |
 | `extension_install` | install an unpacked directory or `.xpi`/`.zip` as a temporary add-on |
 | `extension_uninstall` | remove an installed extension by id |
 
 Typical loop: `read_page` → `click {ref}` → `type {text}` → `press_key {Enter}` →
 `screenshot`. Coordinates are CSS pixels in the viewport.
+
+## File uploads and downloads
+
+Native file dialogs are outside WebDriver BiDi, so clicking an
+`<input type="file">` or a download link used to open an OS picker the server
+could not drive. Both now go through BiDi commands instead:
+
+```jsonc
+// file_upload — set files without opening a file picker
+{ "ref": "ref_7", "files": ["D:\\temp\\report.pdf"] }
+{ "selector": "input[type=file]", "files": [] }  // hidden input; [] clears
+```
+
+`file_upload` uses `input.setFiles`. The page receives normal `input` and
+`change` events, and paths resolve on the machine running Firefox. Use a
+`selector` when the input itself is hidden behind a styled button.
+
+Downloads are configured at browser startup to save silently into the profile's
+`downloads` folder — `%LOCALAPPDATA%\claude-firefox-bidi\profile\downloads` on
+Windows, the equivalent `profile/downloads` next to the profile on macOS/Linux —
+so Firefox's Save As dialog never blocks automation. `set_download_behavior`
+with no arguments reports the current folder; pass `{ "mode": "allowed",
+"folder": "D:\\downloads" }` to choose another folder, `{ "mode": "denied" }` to
+block downloads, or `{ "mode": "default" }` to restore Firefox's own behavior.
 
 ## Temporary extensions
 
@@ -162,4 +188,3 @@ MIT. See [LICENSE](LICENSE).
 3. `wait` conditions (element visible, network idle) so clicks can be reliable by ref.
 4. A multiplexing proxy, so parallel sessions could share one browser instead of taking
    a profile each (Firefox permits only one BiDi session per browser).
-5. `file_upload` via `input.setFiles` (BiDi has it, and it is trusted).

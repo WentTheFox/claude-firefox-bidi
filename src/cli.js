@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import path from "node:path";
 import { BidiClient } from "./bidi.js";
 import { Browser } from "./browser.js";
 import { appDir, clearStaleLock, launchFirefox } from "./launch.js";
@@ -81,7 +82,14 @@ async function startBrowser(args) {
     serverPid: process.pid,
     startedAt: new Date().toISOString(),
   });
-  state = { bidi, child: launched.child, profile, wsUrl: launched.wsUrl, browser: new Browser(bidi) };
+  // Route downloads to a per-profile folder instead of letting Firefox open
+  // its native save dialog. The tool can change this later; keep starting if
+  // the Firefox build lacks browser.setDownloadBehavior and report it there.
+  const browser = new Browser(bidi, { downloadsFolder: path.join(profile, "downloads") });
+  try {
+    await browser.setDownloadBehavior({ mode: "allowed" });
+  } catch {}
+  state = { bidi, child: launched.child, profile, wsUrl: launched.wsUrl, browser };
   pending = null;
   return state.browser;
 }

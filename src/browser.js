@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { buildTree, elementCenter, focusElement, pageText } from "./page-functions.js";
+import { buildTree, elementCenter, focusElement, pageText, queryElement, refElement } from "./page-functions.js";
 
 const SANDBOX = "claude-firefox";
 
@@ -36,6 +36,29 @@ export function extensionDataFor(source, type) {
   return kind === "archivePath"
     ? { type: "archivePath", archivePath: resolved }
     : { type: "path", path: resolved };
+}
+
+function parseRef(ref) {
+  const index = Number(String(ref ?? "").replace(/^ref_/, ""));
+  if (!Number.isInteger(index) || index < 1) throw new Error(`Invalid ref "${ref}" (expected ref_1, ref_2, …)`);
+  return index;
+}
+
+// Paths must exist on the machine running Firefox. A relative path resolves
+// against the server's working directory, like extension_install.
+export function resolveUploadFiles(files) {
+  if (files === undefined || files === null) {
+    throw new Error("file_upload needs files: an array of local file paths (or [] to clear the selection).");
+  }
+  const list = Array.isArray(files) ? files : [files];
+  return list.map((value) => {
+    const raw = String(value ?? "").trim();
+    if (!raw) throw new Error("file_upload got an empty file path.");
+    const resolved = path.resolve(raw);
+    if (!fs.existsSync(resolved)) throw new Error(`File does not exist: ${resolved}`);
+    if (!fs.statSync(resolved).isFile()) throw new Error(`Not a file: ${resolved}`);
+    return resolved;
+  });
 }
 
 // WebDriver "special key" code points. BiDi key actions accept these directly.
@@ -89,9 +112,59 @@ const withScheme = (url) => (/^[a-z][a-z0-9+.-]*:/i.test(url) ? url : `https://$
 export class Browser {
   #client;
   #context = null;
+  #downloadsFolder;
+  #downloadBehavior = null;
+  downloadError = null;
 
-  constructor(client) {
+  constructor(client, { downloadsFolder = null } = {}) {
     this.#client = client;
+    this.#downloadsFolder = downloadsFolder;
+  }
+
+  downloadStatus() {
+    const status = this.#downloadBehavior ?? { mode: "default", folder: null };
+    return {
+      ...status,
+      defaultFolder: this.#downloadsFolder,
+      ...(this.downloadError ? { error: this.downloadError } : {}),
+    };
+  }
+
+  // WebDriver BiDi's browser.setDownloadBehavior controls the native save
+  // dialog: "allowed" saves straight into destinationFolder, "denied" blocks
+  // downloads, and "default" restores Firefox's own prompt/folder behavior.
+  async setDownloadBehavior({ mode = "allowed", folder } = {}) {
+    const normalized = String(mode ?? "allowed").toLowerCase();
+    if (!["allowed", "denied", "default"].includes(normalized)) {
+      throw new Error(`Unknown download mode "${mode}". Use "allowed", "denied" or "default".`);
+    }
+    if (normalized !== "allowed" && folder !== undefined) {
+      throw new Error('set_download_behavior only accepts folder when mode is "allowed".');
+    }
+
+    try {
+      if (normalized === "default") {
+        await this.#client.send("browser.setDownloadBehavior", { downloadBehavior: null });
+        this.#downloadBehavior = { mode: "default", folder: null };
+      } else if (normalized === "denied") {
+        await this.#client.send("browser.setDownloadBehavior", { downloadBehavior: { type: "denied" } });
+        this.#downloadBehavior = { mode: "denied", folder: null };
+      } else {
+        const requested = folder === undefined || folder === null ? this.#downloadsFolder : String(folder).trim();
+        if (!requested) throw new Error("set_download_behavior needs a folder when mode is \"allowed\".");
+        const resolved = path.resolve(requested);
+        fs.mkdirSync(resolved, { recursive: true });
+        await this.#client.send("browser.setDownloadBehavior", {
+          downloadBehavior: { type: "allowed", destinationFolder: resolved },
+        });
+        this.#downloadBehavior = { mode: "allowed", folder: resolved };
+      }
+      this.downloadError = null;
+      return this.downloadStatus();
+    } catch (err) {
+      this.downloadError = err?.message ?? String(err);
+      throw err;
+    }
   }
 
   get context() {
@@ -183,6 +256,48 @@ export class Browser {
     return remoteToJs(result.result);
   }
 
+  async #sharedId(ref, selector) {
+    let response;
+    if (ref != null) {
+      response = await this.#client.send("script.callFunction", {
+        functionDeclaration: refElement.toString(),
+        target: { context: this.context, sandbox: SANDBOX },
+        arguments: [{ type: "number", value: parseRef(ref) }],
+        awaitPromise: true,
+        resultOwnership: "none",
+      });
+    } else {
+      response = await this.#client.send("script.callFunction", {
+        functionDeclaration: queryElement.toString(),
+        target: { context: this.context, sandbox: SANDBOX },
+        arguments: [{ type: "string", value: String(selector) }],
+        awaitPromise: true,
+        resultOwnership: "none",
+      });
+    }
+    const node = response?.result;
+    if (!node || node.type === "null" || node.type === "undefined") {
+      throw new Error(ref != null ? "stale ref — call read_page again" : `No element matches selector: ${selector}`);
+    }
+    if (!node.sharedId) throw new Error("The element has no BiDi reference.");
+    return node.sharedId;
+  }
+
+  // Sets an <input type="file"> directly through BiDi, so the native file
+  // picker never opens and input/change events still fire on the page.
+  async setFiles({ ref, selector, files } = {}) {
+    if (ref == null && !selector) throw new Error("file_upload needs a ref from read_page or a CSS selector.");
+    if (ref != null && selector) throw new Error("file_upload takes either ref or selector, not both.");
+    const paths = resolveUploadFiles(files);
+    const sharedId = await this.#sharedId(ref, selector);
+    await this.#client.send("input.setFiles", {
+      context: this.context,
+      element: { sharedId },
+      files: paths,
+    });
+    return { files: paths, names: paths.map((file) => path.basename(file)) };
+  }
+
   async readPage({ maxDepth = 12, interactiveOnly = false } = {}) {
     return this.#call(buildTree, [
       { type: "number", value: maxDepth },
@@ -242,9 +357,7 @@ export class Browser {
   async click({ x, y, ref }) {
     let point;
     if (ref) {
-      const index = Number(String(ref).replace(/^ref_/, ""));
-      if (!Number.isInteger(index) || index < 1) throw new Error(`Invalid ref "${ref}" (expected ref_1, ref_2, …)`);
-      point = JSON.parse(await this.#call(elementCenter, [{ type: "number", value: index }]));
+      point = JSON.parse(await this.#call(elementCenter, [{ type: "number", value: parseRef(ref) }]));
       if (point.error) throw new Error(point.error);
     } else if (x != null && y != null) {
       point = { x: Number(x), y: Number(y) };
