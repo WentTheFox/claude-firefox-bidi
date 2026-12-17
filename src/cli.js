@@ -3,6 +3,7 @@ import path from "node:path";
 import { BidiClient } from "./bidi.js";
 import { Browser } from "./browser.js";
 import { appDir, clearStaleLock, launchFirefox } from "./launch.js";
+import { requestRealBrowserAccess } from "./real.js";
 import { chooseProfile, clearEndpoint, writeEndpoint } from "./profiles.js";
 
 // Used by CLAUDE_FIREFOX_DEBUG to report how long the MCP handshake took.
@@ -94,7 +95,37 @@ async function startBrowser(args) {
   return state.browser;
 }
 
+// Attaching to the user's own Firefox. Reached only from the use_real_browser
+// tool, never from ensureBrowser, so no failure or default can fall into it.
+async function attachRealBrowser({ port } = {}) {
+  const { wsUrl, relaunched } = await requestRealBrowserAccess({ port });
+  // Never leave an agent-owned browser running alongside; the active browser is
+  // either the dedicated one or the real one.
+  await closeBrowser();
+  const bidi = await BidiClient.open(wsUrl);
+  const browser = new Browser(bidi, { ownedTabsOnly: true });
+  try {
+    await browser.createTab();
+  } catch (err) {
+    await bidi.end().catch(() => {});
+    throw err;
+  }
+  state = { bidi, child: null, profile: null, wsUrl, browser, real: true };
+  return { version: bidi.capabilities?.browserVersion ?? null, relaunched };
+}
+
 function ensureBrowser(args) {
+  if (state?.real && state.bidi.closed) {
+    // Do not quietly swap the user's browser for a fresh dedicated one mid-task.
+    state = null;
+    return Promise.reject(
+      new Error(
+        "The connection to the user's real Firefox ended (it was closed or restarted). " +
+          "Browser tools will now use the dedicated browser again unless use_real_browser is called " +
+          "and the user confirms again.",
+      ),
+    );
+  }
   if (state?.bidi && !state.bidi.closed) return Promise.resolve(state.browser);
   if (!starting) {
     const previous = state;
@@ -112,8 +143,13 @@ function ensureBrowser(args) {
 async function closeBrowser() {
   if (starting) await starting.catch(() => {});
   if (!state) return false;
-  const { bidi, child, profile } = state;
+  const { bidi, child, profile, real } = state;
   state = null;
+  if (real) {
+    // The user's browser is not ours to close: end the session and leave it be.
+    await bidi.end().catch(() => {});
+    return "detached";
+  }
   try {
     await bidi.send("browser.close", {}, { timeoutMs: 3000 });
   } catch {}
@@ -202,7 +238,7 @@ async function main() {
     await shutdown(1);
     return;
   }
-  await runMcp({ getBrowser: () => ensureBrowser(args), closeBrowser });
+  await runMcp({ getBrowser: () => ensureBrowser(args), closeBrowser, attachRealBrowser });
   if (process.env.CLAUDE_FIREFOX_DEBUG === "1") {
     console.error(
       `claude-firefox-bidi: MCP ready in ${Date.now() - started}ms (pid ${process.pid}, node ${process.version})`,

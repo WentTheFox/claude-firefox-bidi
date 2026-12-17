@@ -75,7 +75,7 @@ export function appDir() {
 const BIDI_LINE = /WebDriver BiDi listening on (ws:\/\/[^\s]+)/;
 
 // Firefox prints the assigned port on stderr, which is how port 0 stays race-free.
-function waitForBidiUrl(child) {
+export function waitForBidiUrl(child) {
   return new Promise((resolve, reject) => {
     let buffer = "";
     const timer = setTimeout(() => {

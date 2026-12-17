@@ -114,11 +114,20 @@ export class Browser {
   #context = null;
   #downloadsFolder;
   #downloadBehavior = null;
+  #owned = null;
   downloadError = null;
 
-  constructor(client, { downloadsFolder = null } = {}) {
+  // ownedTabsOnly is for a browser that is not ours (the user's real Firefox):
+  // only tabs this server opened are listed, driven or closed, and the tab the
+  // user happened to have open is never adopted as the active one.
+  constructor(client, { downloadsFolder = null, ownedTabsOnly = false } = {}) {
     this.#client = client;
     this.#downloadsFolder = downloadsFolder;
+    if (ownedTabsOnly) this.#owned = new Set();
+  }
+
+  get ownedTabsOnly() {
+    return this.#owned !== null;
   }
 
   downloadStatus() {
@@ -180,17 +189,24 @@ export class Browser {
 
   async listTabs() {
     const { contexts } = await this.#client.send("browsingContext.getTree", { maxDepth: 0 });
-    return contexts.map((ctx) => ({ id: ctx.context, url: ctx.url, current: ctx.context === this.#context }));
+    return contexts
+      .filter((ctx) => !this.#owned || this.#owned.has(ctx.context))
+      .map((ctx) => ({ id: ctx.context, url: ctx.url, current: ctx.context === this.#context }));
   }
 
   async createTab(url) {
     const { context } = await this.#client.send("browsingContext.create", { type: "tab" });
+    this.#owned?.add(context);
     this.#context = context;
     if (url) await this.navigate(url);
     return context;
   }
 
   async closeTab(context) {
+    if (this.#owned && !this.#owned.has(context)) {
+      throw new Error(`Tab ${context} is not one this session opened; the real browser's own tabs are left alone.`);
+    }
+    this.#owned?.delete(context);
     await this.#client.send("browsingContext.close", { context });
     if (context === this.#context) this.#context = null;
   }

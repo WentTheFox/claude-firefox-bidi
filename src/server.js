@@ -5,6 +5,9 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 const text = (value) => ({ type: "text", text: String(value) });
 const json = (value) => text(JSON.stringify(value, null, 2));
 
+// Tools that would change the user's real browser beyond the tabs we opened.
+const REAL_BLOCKED = new Set(["extension_install", "extension_uninstall", "set_download_behavior"]);
+
 const CLOSE_HINT = "When you have finished using the browser, call browser_close so the Firefox window does not stay open.";
 
 export const TOOLS = [
@@ -12,6 +15,14 @@ export const TOOLS = [
     name: "browser_close",
     description: "Close the Firefox window and release its profile. Call this when you are done with browser work; the next browser tool call starts a fresh browser.",
     inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "use_real_browser",
+    description: "ONLY call this when the user has explicitly asked you to use their real, everyday Firefox (their logged-in sessions). Never use it by default, never as a fallback when the normal browser fails or a site needs a login, and never because it seems more convenient. Every call pops a native confirmation dialog the user must accept; if they decline, stop and carry on with the dedicated browser without asking again. If their Firefox is not running with remote debugging (default port 9222), the same dialog asks to close and restart it with it; never close, start or restart their Firefox any other way. Once attached it opens its own tab and ignores their other tabs. Afterwards the normal browser tools act on that real browser until browser_close, which only detaches and leaves their Firefox running. Extension tools are disabled in this mode.",
+    inputSchema: {
+      type: "object",
+      properties: { port: { type: "number", description: "Remote debugging port of the user's Firefox. Defaults to 9222. Only set it if the user gave you a port." } },
+    },
   },
   {
     name: "tabs_context",
@@ -184,10 +195,10 @@ export const TOOLS = [
   },
 ];
 
-export function createServer({ getBrowser, closeBrowser }) {
+export function createServer({ getBrowser, closeBrowser, attachRealBrowser }) {
   const server = new Server(
     { name: "claude-firefox-bidi", version: "0.1.0" },
-    { capabilities: { tools: {} }, instructions: CLOSE_HINT + " Tool calls start a new browser automatically if needed." },
+    { capabilities: { tools: {} }, instructions: CLOSE_HINT + " Tool calls start a dedicated, separate browser automatically if needed. The user's real Firefox is off limits unless the user explicitly asks for it, and then only via use_real_browser." },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
@@ -203,11 +214,25 @@ export function createServer({ getBrowser, closeBrowser }) {
     try {
       if (params.name === "browser_close") {
         const closed = await closeBrowser();
+        if (closed === "detached") return { content: [text("Detached from the user's real Firefox. It was left running.")] };
         return { content: [text(closed ? "Browser closed." : "No browser was running.")] };
+      }
+      if (params.name === "use_real_browser") {
+        if (!attachRealBrowser) throw new Error("Attaching to the real browser is not available in this server.");
+        const result = await attachRealBrowser({ port: args.port });
+        return {
+          content: [text(
+            `Attached to the user's real Firefox${result.version ? ` ${result.version}` : ""} in a new tab of its own. ` +
+              "The user's other tabs are hidden from you and will not be touched. Call browser_close when done.",
+          )],
+        };
       }
       // Started on first use, not when the MCP server starts: a browser window
       // appearing because a session merely began is a bug, not a feature.
       const browser = await getBrowser();
+      if (browser.ownedTabsOnly && REAL_BLOCKED.has(params.name) && !(params.name === "set_download_behavior" && args.mode === undefined && args.folder === undefined)) {
+        throw new Error(`${params.name} is disabled while attached to the user's real Firefox.`);
+      }
       switch (params.name) {
         case "tabs_context":
           return { content: [json(await browser.listTabs())] };
@@ -290,8 +315,8 @@ export function createServer({ getBrowser, closeBrowser }) {
   return server;
 }
 
-export async function runMcp({ getBrowser, closeBrowser }) {
-  const server = createServer({ getBrowser, closeBrowser });
+export async function runMcp({ getBrowser, closeBrowser, attachRealBrowser }) {
+  const server = createServer({ getBrowser, closeBrowser, attachRealBrowser });
   await server.connect(new StdioServerTransport());
   return server;
 }

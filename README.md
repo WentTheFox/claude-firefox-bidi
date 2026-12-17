@@ -141,11 +141,43 @@ directory installs as an unpacked extension and an archive by its suffix. Then
 navigate somewhere and use `evaluate` or `screenshot` to check the extension's
 effect. `extension_uninstall` takes the returned id.
 
+## Using your real Firefox (opt-in, per request)
+
+By default the agent only ever drives its own dedicated browser. The `use_real_browser`
+tool lets it attach to *your* Firefox instead, under strict conditions:
+
+- **Never automatic.** Nothing falls back to it: not a failed launch, not a login wall.
+  The tool description tells agents to call it only when you explicitly ask.
+- **A native dialog every time.** Yes/No, defaulting to No, shown by the OS
+  (PowerShell on Windows, `osascript` on macOS, `zenity` or `kdialog` on Linux). The agent
+  cannot answer it and its text is fixed by the server, not supplied by the agent. If no
+  dialog can be shown, or it times out after 60 s, access is refused.
+- **Restart offered, never silent.** A normal Firefox has no BiDi endpoint. The server
+  looks for your Firefox (ignoring its own dedicated browser and helper processes). If
+  it is already listening, you get the plain Yes/No dialog. If it is running without
+  remote debugging, or not running at all, the *same single dialog* instead asks to
+  close and restart it with `-remote-debugging-port` (default 9222; the tool takes an
+  optional `port`). It asks Firefox to quit normally, so Firefox's own "close N tabs?"
+  prompt still applies, and it never force-kills: if Firefox does not close, it stops and
+  says so. The restart keeps only your profile selection (`-profile`, `-P`), not other
+  flags. Tabs return only if Firefox is set to restore them, otherwise via
+  History > Restore Previous Session; the dialog says so. Several separate Firefox
+  instances are refused rather than guessed between. The server only ever connects to
+  `127.0.0.1`. Waiting is event-driven (a blocking `Wait-Process` / `tail --pid` /
+  `caffeinate -w`, then Firefox's own stderr), with no polling loops.
+- **Its own tabs only.** It opens a fresh tab; your other tabs are not listed, driven or
+  closable. Extension and download-behavior tools are disabled in this mode.
+- **`browser_close` only detaches.** Your Firefox is never closed. If it goes away
+  mid-task the next call reports that instead of quietly launching the dedicated browser.
+
+Caveat: the tab is still your session, so everything it can reach (cookies, logins) is
+yours, and a click that opens a popup creates a tab outside the agent's view.
+
 ## What you give up
 
 This is the honest list, not a footnote.
 
-1. **It is not your browser.** Separate profile, so no existing logins, cookies or
+1. **It is not your browser** (unless you ask, see above). Separate profile, so no existing logins, cookies or
    extensions. That is the point — it is isolation instead of per-site consent — but
    anything requiring your real session will need you to log in inside it.
 2. **`navigator.webdriver` is true.** Cloudflare and similar may challenge or block.
